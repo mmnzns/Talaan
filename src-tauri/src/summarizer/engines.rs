@@ -42,21 +42,23 @@ pub enum Provider {
 /// what "Recommended" uses when the key can reach it. Names for the menu live in src/data/byokModels.ts.
 pub fn catalog(provider: Provider) -> &'static [&'static str] {
     match provider {
-        Provider::Claude => &["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "claude-haiku-5-5"],
-        Provider::OpenAi => &["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"],
-        Provider::Gemini => &["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-argon", "gemini-4-carbon", "gemini-3.8-flash", "gemini-3.5-flash-lite"],
+        Provider::Claude => &["claude-sonnet-5-6", "claude-opus-5-6", "claude-fable-5-2", "claude-haiku-5-5"],
+        Provider::OpenAi => &["gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.1-terra", "gpt-6-luna"],
+        Provider::Gemini => &["gemini-4-hydrogen", "gemini-helium", "gemini-4-neon", "gemini-4-carbon", "gemini-3.8-flash", "gemini-3.5-flash-lite"],
         Provider::Groq => &["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"],
         Provider::Cerebras => &["gpt-oss-120b", "qwen-3.8-27b"],
-        Provider::Mistral => &["mistral-large-latest", "mistral-small-latest", "ministral-14b-latest", "ministral-8b-latest"],
+        Provider::Mistral => &["mistral-large-4-0", "mistral-small-latest", "ministral-14b-latest", "ministral-8b-latest"],
         Provider::OpenRouter => &[
-            "anthropic/claude-sonnet-5.5",
-            "anthropic/claude-opus-5.5",
+            "anthropic/claude-sonnet-5.6",
+            "anthropic/claude-opus-5.6",
             "anthropic/claude-haiku-5.5",
             "anthropic/claude-fable-5.2",
             "openai/gpt-6.2-sol",
+            "openai/gpt-6.3-astra",
             "openai/gpt-6-luna",
             "openai/gpt-oss-120b",
             "google/gemini-4-hydrogen",
+            "google/gemini-helium",
             "google/gemini-4-neon",
             "google/gemini-3.8-flash",
             "deepseek/deepseek-v4.1-flash",
@@ -291,17 +293,34 @@ pub fn is_schema_complexity_error(status: u16, body: &Value) -> bool {
         || (msg.contains("schema") && ["too complex", "too large", "too deep", "too many", "complexity", "nesting"].iter().any(|w| msg.contains(w)))
 }
 
-/// Gemini 3 and 4 thinking level: a little for the Gemini 4 models (they refuse `minimal`), 3.8 Flash and the
-/// Pro models, minimal for the rest of Gemini 3.
+/// Gemini 3 and 4 thinking level: a little for the Gemini 4 models (they refuse `minimal`), Gemini Helium
+/// (its default is high, so it's always set), 3.8 Flash and the Pro models, minimal for the rest of Gemini 3.
 fn gemini_thinking(model: &str) -> Option<&'static str> {
     let m = model.to_lowercase();
-    if m.starts_with("gemini-4") {
+    if gemini_fixed_temperature(&m) {
         return Some("low");
     }
     if !m.starts_with("gemini-3") {
         return None;
     }
     Some(if m.starts_with("gemini-3.8-flash") || m.contains("-pro") { "low" } else { "minimal" })
+}
+
+/// Gemini 4 and Gemini Helium (listed with the Gemini 4 models) fix the temperature at 1.0, so none is sent.
+fn gemini_fixed_temperature(model: &str) -> bool {
+    let m = model.to_lowercase();
+    m.starts_with("gemini-4") || m.starts_with("gemini-helium")
+}
+
+/// Room added to the output limit for Claude, whose current models think before answering (Sonnet 5.6 and
+/// Opus 5.6 can't turn it off) and count that thinking against `max_tokens`. Only the tokens used are billed.
+const CLAUDE_THINKING_ROOM: u32 = 4_000;
+
+/// Claude models that always think and default to effort `medium`: Talaan sets `low` (its prompts are tuned for
+/// a short answer). They also refuse a temperature and `thinking: disabled`, so neither is sent.
+fn claude_effort(model: &str) -> Option<&'static str> {
+    let m = model.to_lowercase();
+    (m.contains("claude-sonnet-5-6") || m.contains("claude-opus-5-6") || m.contains("claude-sonnet-5.6") || m.contains("claude-opus-5.6")).then_some("low")
 }
 
 /// The request body for a chat-completions provider, tuned per model the way Parlato does it: the token
@@ -319,8 +338,9 @@ fn chat_body(provider: Provider, model: &str, p: &Prompt, schema: &Value, max_to
         Provider::OpenAi => {
             // Reasoning models refuse `max_tokens` and any temperature but their own.
             body["max_completion_tokens"] = json!(max_tokens);
-            // GPT-6.2 (Sol, Astra), GPT-6.1 Sol and GPT-6 Astra reject effort `none`: lowest allowed is `low`.
-            if m.starts_with("gpt-6.2") || m.starts_with("gpt-6-astra") || m.starts_with("gpt-6.1-sol") {
+            // GPT-6.3 Astra, GPT-6.2 (Sol, Astra), GPT-6.1 Sol and GPT-6 Astra reject effort `none`: lowest allowed
+            // is `low`.
+            if m.starts_with("gpt-6.3") || m.starts_with("gpt-6.2") || m.starts_with("gpt-6-astra") || m.starts_with("gpt-6.1-sol") {
                 body["reasoning_effort"] = json!("low");
             } else if m.starts_with("gpt-6") || m.starts_with("gpt-5.") {
                 body["reasoning_effort"] = json!("none");
@@ -340,8 +360,18 @@ fn chat_body(provider: Provider, model: &str, p: &Prompt, schema: &Value, max_to
                 body["reasoning_effort"] = json!("none");
             }
         }
-        // OpenRouter passes the request on; several of its models (Claude, GPT-6) refuse a temperature.
-        Provider::OpenRouter => body["max_tokens"] = json!(max_tokens),
+        // OpenRouter passes the request on; several of its models (Claude, GPT-6) refuse a temperature. Claude
+        // thinks first there too, so it gets the same room and effort as through Anthropic.
+        Provider::OpenRouter => {
+            if m.starts_with("anthropic/") {
+                body["max_tokens"] = json!(max_tokens + CLAUDE_THINKING_ROOM);
+                if let Some(effort) = claude_effort(&m) {
+                    body["reasoning"] = json!({ "effort": effort });
+                }
+            } else {
+                body["max_tokens"] = json!(max_tokens);
+            }
+        }
         _ => {
             body["max_tokens"] = json!(max_tokens);
             body["temperature"] = json!(0.2);
@@ -376,17 +406,24 @@ impl HttpEngine {
         let schema: Value = serde_json::from_str(schema).expect("schema is valid JSON");
         let key = self.key.clone().unwrap_or_default();
         match self.provider {
-            Provider::Claude => HttpRequest {
-                url: format!("{}/messages", self.base),
-                headers: vec![("x-api-key".into(), key), ("anthropic-version".into(), "2023-06-01".into())],
-                // No temperature: the current Claude models set their own.
-                body: json!({
+            Provider::Claude => {
+                // No temperature (the current Claude models set their own) and no `thinking` field (Sonnet 5.6 and
+                // Opus 5.6 refuse `disabled`); room for the thinking, and a low effort where the default is medium.
+                let mut body = json!({
                     "model": self.model,
-                    "max_tokens": max_tokens,
+                    "max_tokens": max_tokens + CLAUDE_THINKING_ROOM,
                     "system": format!("{}\n\nThe JSON schema:\n{}", p.system, schema),
                     "messages": [{ "role": "user", "content": p.user }],
-                }),
-            },
+                });
+                if let Some(effort) = claude_effort(&self.model) {
+                    body["output_config"] = json!({ "effort": effort });
+                }
+                HttpRequest {
+                    url: format!("{}/messages", self.base),
+                    headers: vec![("x-api-key".into(), key), ("anthropic-version".into(), "2023-06-01".into())],
+                    body,
+                }
+            }
             Provider::Gemini => {
                 let mut config = json!({ "temperature": 0.2, "maxOutputTokens": max_tokens, "responseMimeType": "application/json" });
                 let system = if with_schema {
@@ -395,8 +432,8 @@ impl HttpEngine {
                 } else {
                     system_with_schema(&p.system, &schema)
                 };
-                // Gemini 4 fixes the temperature at 1.0 and ignores any other, so don't send one.
-                if self.model.to_lowercase().starts_with("gemini-4") {
+                // Gemini 4 and Helium fix the temperature at 1.0 and ignore any other, so don't send one.
+                if gemini_fixed_temperature(&self.model) {
                     config.as_object_mut().map(|c| c.remove("temperature"));
                 }
                 if let Some(level) = gemini_thinking(&self.model) {
@@ -701,16 +738,26 @@ mod tests {
 
     #[test]
     fn requests_are_tuned_per_model_like_parlato() {
-        // Claude: no temperature.
-        assert!(chat(Provider::Claude, "claude-sonnet-5-5").get("temperature").is_none());
+        // Claude: no temperature, never `thinking` (5.6 refuses `disabled`), room for the thinking it always does.
+        for m in ["claude-sonnet-5-6", "claude-opus-5-6", "claude-sonnet-5-5", "claude-fable-5-2", "claude-haiku-5-5"] {
+            let b = chat(Provider::Claude, m);
+            assert!(b.get("temperature").is_none() && b.get("top_p").is_none() && b.get("top_k").is_none(), "{m}");
+            assert!(b.get("thinking").is_none(), "{m}");
+            assert_eq!(b["max_tokens"].as_u64(), Some(1500 + CLAUDE_THINKING_ROOM as u64), "{m}");
+        }
+        // Sonnet 5.6 and Opus 5.6 default to effort medium: Talaan sets low, in output_config.
+        for m in ["claude-sonnet-5-6", "claude-opus-5-6"] {
+            assert_eq!(chat(Provider::Claude, m)["output_config"]["effort"], "low", "{m}");
+        }
+        assert!(chat(Provider::Claude, "claude-sonnet-5-5").get("output_config").is_none());
         // OpenAI: the reasoning models' token field, no temperature, short reasoning.
         let b = chat(Provider::OpenAi, "gpt-6-sol");
         assert_eq!((b["max_completion_tokens"].as_u64(), b.get("max_tokens"), b.get("temperature")), (Some(1500), None, None));
         assert_eq!(b["reasoning_effort"], "none");
         assert_eq!(chat(Provider::OpenAi, "gpt-6-astra")["reasoning_effort"], "low");
         assert_eq!(chat(Provider::OpenAi, "gpt-6.1-sol")["reasoning_effort"], "low");
-        // GPT-6.2 (Sol, Astra) rejects `none` and any temperature too.
-        for m in ["gpt-6.2-sol", "gpt-6.2-astra"] {
+        // GPT-6.3 Astra and GPT-6.2 (Sol, Astra) reject `none` and any temperature too.
+        for m in ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra"] {
             let b = chat(Provider::OpenAi, m);
             assert_eq!((b["reasoning_effort"].as_str(), b.get("temperature"), b["max_completion_tokens"].as_u64()), (Some("low"), None, Some(1500)), "{m}");
         }
@@ -731,17 +778,25 @@ mod tests {
         assert!(!c.to_string().contains("maxItems"));
         assert_eq!(chat(Provider::Cerebras, "qwen-3.8-27b")["reasoning_effort"], "none");
         // Mistral: the plain chat fields. OpenRouter: no temperature (it forwards to Claude, GPT-6...).
-        let m = chat(Provider::Mistral, "mistral-large-latest");
+        let m = chat(Provider::Mistral, "mistral-large-4-0");
         assert_eq!((m["max_tokens"].as_u64(), m["temperature"].as_f64()), (Some(1500), Some(0.2)));
         let o = HttpEngine { model: "anthropic/claude-sonnet-5.5".into(), ..engine(Provider::OpenRouter) }.request(&prompt(), SCHEMA, 1500);
         assert_eq!(o.url, "https://openrouter.ai/api/v1/chat/completions");
         assert_eq!(o.headers, vec![("Authorization".to_string(), "Bearer sk-test".to_string())]);
         assert!(o.body.get("temperature").is_none());
+        // Claude through OpenRouter thinks too: the same room, and effort low for the 5.6 models.
+        assert_eq!(o.body["max_tokens"].as_u64(), Some(1500 + CLAUDE_THINKING_ROOM as u64));
+        assert!(o.body.get("reasoning").is_none());
+        let o6 = HttpEngine { model: "anthropic/claude-sonnet-5.6".into(), ..engine(Provider::OpenRouter) }.request(&prompt(), SCHEMA, 1500).body;
+        assert_eq!((o6["reasoning"]["effort"].as_str(), o6.get("temperature")), (Some("low"), None));
+        let og = HttpEngine { model: "openai/gpt-6.3-astra".into(), ..engine(Provider::OpenRouter) }.request(&prompt(), SCHEMA, 1500).body;
+        assert_eq!((og["max_tokens"].as_u64(), og.get("reasoning")), (Some(1500), None));
         assert_eq!(engine(Provider::Groq).reply_text(&json!({ "choices": [{ "message": { "content": "{}" } }] })).unwrap(), "{}");
         // Gemini 3: a little thinking for 3.8 Flash and Pro, minimal for the rest, none for older models.
         let level = |m: &str| chat(Provider::Gemini, m)["generationConfig"]["thinkingConfig"]["thinkingLevel"].as_str().map(str::to_string);
         // Gemini 4 refuses `minimal` (400): low, and no temperature (fixed at 1.0).
-        for m in ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-argon", "gemini-4-carbon"] {
+        // Helium's default is high, so it's always set; Argon is deprecated but a saved choice keeps these settings.
+        for m in ["gemini-4-hydrogen", "gemini-helium", "gemini-4-neon", "gemini-4-argon", "gemini-4-carbon"] {
             assert_eq!(level(m).as_deref(), Some("low"), "{m}");
             assert!(chat(Provider::Gemini, m)["generationConfig"].get("temperature").is_none(), "{m}");
         }
@@ -893,10 +948,15 @@ mod tests {
         assert_eq!(recommended_model(Provider::Gemini, &ids(&["gemini-4-neon", "gemini-4-hydrogen"])).as_deref(), Some("gemini-4-hydrogen"));
         assert_eq!(recommended_model(Provider::Gemini, &ids(&["gemini-3.8-flash", "gemini-4-hydrogen"])).as_deref(), Some("gemini-4-hydrogen"));
         assert_eq!(recommended_model(Provider::Groq, &ids(&["llama-3.3-70b", "openai/gpt-oss-20b"])).as_deref(), Some("openai/gpt-oss-20b"));
-        assert_eq!(recommended_model(Provider::Mistral, &ids(&["mistral-small-latest", "mistral-medium-latest", "mistral-large-latest"])).as_deref(), Some("mistral-large-latest"));
+        assert_eq!(recommended_model(Provider::Mistral, &ids(&["mistral-small-latest", "mistral-medium-latest", "mistral-large-4-0"])).as_deref(), Some("mistral-large-4-0"));
         // Medium 3.5 is deprecated and no longer listed: a key with only Medium and Small gets Small.
         assert_eq!(recommended_model(Provider::Mistral, &ids(&["mistral-small-latest", "mistral-medium-latest"])).as_deref(), Some("mistral-small-latest"));
-        assert_eq!(recommended_model(Provider::OpenRouter, &ids(&["x-ai/grok-4.7", "anthropic/claude-sonnet-5.5"])).as_deref(), Some("anthropic/claude-sonnet-5.5"));
+        assert_eq!(recommended_model(Provider::OpenRouter, &ids(&["x-ai/grok-4.7", "anthropic/claude-sonnet-5.5", "anthropic/claude-sonnet-5.6"])).as_deref(), Some("anthropic/claude-sonnet-5.6"));
+        // Summary quality first: Sonnet 5.6, GPT-6.2 Sol, Gemini 4 Hydrogen, Mistral Large 4 by its fixed id.
+        assert_eq!(recommended_model(Provider::Claude, &ids(&["claude-haiku-5-5", "claude-opus-5-6", "claude-sonnet-5-5", "claude-sonnet-5-6"])).as_deref(), Some("claude-sonnet-5-6"));
+        assert_eq!(recommended_model(Provider::OpenAi, &ids(&["gpt-6.3-astra", "gpt-6-luna", "gpt-6.2-sol"])).as_deref(), Some("gpt-6.2-sol"));
+        assert_eq!(recommended_model(Provider::Gemini, &ids(&["gemini-helium", "gemini-4-carbon", "gemini-4-hydrogen"])).as_deref(), Some("gemini-4-hydrogen"));
+        assert_eq!(recommended_model(Provider::Mistral, &ids(&["mistral-large-latest", "mistral-small-latest", "mistral-large-4-0"])).as_deref(), Some("mistral-large-4-0"));
     }
 
     #[test]
@@ -913,7 +973,7 @@ mod tests {
         assert_eq!(recommended_model(Provider::OpenAi, &ids(&["gpt-4o", "gpt-4.1-mini", "gpt-5-mini", "gpt-5-mini-audio", "text-embedding-3"])).as_deref(), Some("gpt-5-mini"));
         // Newer names have no "-mini": the newest Sol or Terra is picked, never a Pro or audio variant.
         assert_eq!(recommended_model(Provider::OpenAi, &ids(&["gpt-7-sol", "gpt-7-sol-pro", "gpt-4o", "gpt-6.9-terra-audio"])).as_deref(), Some("gpt-7-sol"));
-        assert_eq!(recommended_model(Provider::Claude, &ids(&["claude-haiku-5-5", "claude-sonnet-4-6", "claude-sonnet-5-5", "claude-opus-5-5"])).as_deref(), Some("claude-sonnet-5-5"));
+        assert_eq!(recommended_model(Provider::Claude, &ids(&["claude-haiku-4-5", "claude-sonnet-4-6", "claude-sonnet-5-5", "claude-opus-5-5"])).as_deref(), Some("claude-sonnet-5-5"));
         assert_eq!(recommended_model(Provider::Gemini, &ids(&["gemini-2.5-flash", "gemini-3-flash", "gemini-3-flash-lite", "gemini-3-pro"])).as_deref(), Some("gemini-3-flash"));
         assert_eq!(recommended_model(Provider::OpenAi, &ids(&["whisper-1"])), None);
     }
