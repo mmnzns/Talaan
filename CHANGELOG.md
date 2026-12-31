@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- **Newer cloud models for "Your own key".** OpenAI GPT-6.2 Sol is now the recommended OpenAI model (GPT-6.2 Astra is there too), Gemini 4 Neon joins the Gemini list, and OpenRouter gets GPT-6.2 Sol, Gemini 4 Neon, Claude Fable 5.2 and Mistral Large 4. Mistral Large is now the recommended Mistral model, because Mistral Medium 3.5 is being retired. Older GPT-6 and GPT-5.6 entries left the menu; if you already picked one, it keeps working.
+- **Newer cloud models for "Your own key".** Recommended is now Claude Sonnet 5.6, GPT-6.2 Sol, Gemini 4 Hydrogen and Mistral Large 4 (Claude Sonnet 5.6 on OpenRouter). Claude Opus 5.6, GPT-6.3 Astra, Gemini Helium and Gemini 4 Neon are new in the menu too, and OpenRouter also gets Claude Fable 5.2. Versions these replace left the menu, and so did Gemini 4 Argon and Mistral Medium 3.5, which their makers are retiring. If you already picked one, it keeps working until its provider turns it off.
+- **Claude summaries have room to think.** The current Claude models think before they answer, and that counted against the length limit, so a long summary could be cut off. Talaan now leaves room for it and keeps the thinking short on Sonnet 5.6 and Opus 5.6.
 
 ## 1.4.1 (2026-11-24)
 
